@@ -4,7 +4,7 @@
  * Plugin URI: https://www.wpcom.cn
  * Update URI: https://github.com/wpcom-cn/wpcom-ai-bridge
  * Description: 为 AI 客户端提供 Themer 系主题的远程 MCP 接口，可查询和修改主题、文章与分类设置，以及可视化编辑器页面模块。
- * Version: 1.0.0
+ * Version: 1.0.1
  * Author: WPCOM
  * Author URI: https://www.wpcom.cn
  * Requires at least: 6.4
@@ -15,7 +15,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'WPCOM_AI_BRIDGE_VERSION', '1.0.0' );
+define( 'WPCOM_AI_BRIDGE_VERSION', '1.0.1' );
 define( 'WPCOM_AI_BRIDGE_FILE', __FILE__ );
 define( 'WPCOM_AI_BRIDGE_DIR', plugin_dir_path( __FILE__ ) );
 

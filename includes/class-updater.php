@@ -11,6 +11,7 @@ class WPCOM_AI_Updater {
 
 	const REPOSITORY = 'wpcom-cn/wpcom-ai-bridge';
 	const REPOSITORY_URL = 'https://github.com/wpcom-cn/wpcom-ai-bridge';
+	const RELEASES_API_URL = 'https://api.github.com/repos/wpcom-cn/wpcom-ai-bridge/releases/latest';
 	const PLUGIN_BASENAME = 'wpcom-ai-bridge/wpcom-ai-bridge.php';
 	const CACHE_KEY = 'wpcom_ai_bridge_github_release';
 	const CACHE_TTL = 43200;
@@ -76,7 +77,7 @@ class WPCOM_AI_Updater {
 	}
 
 	/**
-	 * 本插件升级时只允许下载指定仓库的 Release ZIP。
+	 * 本插件升级时只允许下载指定仓库或经白名单放行的 Release ZIP。
 	 *
 	 * @param mixed  $reply      已有下载结果，false 表示继续默认下载。
 	 * @param string $package    包地址。
@@ -88,8 +89,8 @@ class WPCOM_AI_Updater {
 		if ( ! $upgrader instanceof Plugin_Upgrader || empty( $hook_extra['plugin'] ) || self::PLUGIN_BASENAME !== $hook_extra['plugin'] ) {
 			return $reply;
 		}
-		if ( ! self::is_release_package( $package ) ) {
-			return new WP_Error( 'wpcom_ai_invalid_update_package', '更新包地址不属于本插件的 GitHub Release' );
+		if ( ! self::is_allowed_package( $package ) ) {
+			return new WP_Error( 'wpcom_ai_invalid_update_package', '更新包地址未通过来源校验' );
 		}
 		return $reply;
 	}
@@ -106,40 +107,60 @@ class WPCOM_AI_Updater {
 	private static function latest_release() {
 		$cached = get_site_transient( self::CACHE_KEY );
 		if ( is_array( $cached ) && ! empty( $cached['version'] ) && ! empty( $cached['package'] ) ) {
-			return $cached;
+			return self::filter_release( $cached );
 		}
 
-		$response = wp_remote_get(
-			'https://api.github.com/repos/' . self::REPOSITORY . '/releases/latest',
-			array(
-				'timeout' => 10,
-				'headers' => array(
-					'Accept'     => 'application/vnd.github+json',
-					'User-Agent' => 'WPCOM-AI-Bridge/' . WPCOM_AI_BRIDGE_VERSION . '; ' . home_url(),
-				),
-			)
-		);
-		if ( is_wp_error( $response ) || 200 !== wp_remote_retrieve_response_code( $response ) ) {
+		$api_url = trim( (string) apply_filters( 'wpcom_ai_bridge_update_api_url', self::RELEASES_API_URL ) );
+		if ( $api_url ) {
+			$response = wp_remote_get(
+				$api_url,
+				array(
+					'timeout' => 10,
+					'headers' => array(
+						'Accept'     => 'application/json',
+						'User-Agent' => 'WPCOM-AI-Bridge/' . WPCOM_AI_BRIDGE_VERSION . '; ' . home_url(),
+					),
+				)
+			);
+			if ( ! is_wp_error( $response ) && 200 === wp_remote_retrieve_response_code( $response ) ) {
+				$data    = json_decode( wp_remote_retrieve_body( $response ), true );
+				$release = self::parse_release( is_array( $data ) ? $data : array() );
+				if ( $release ) {
+					set_site_transient( self::CACHE_KEY, $release, self::CACHE_TTL );
+					return self::filter_release( $release );
+				}
+			}
+		}
+		return self::filter_release( null );
+	}
+
+	private static function parse_release( $data ) {
+		if ( empty( $data['tag_name'] ) ) {
 			return null;
 		}
-
-		$data = json_decode( wp_remote_retrieve_body( $response ), true );
-		if ( ! is_array( $data ) || empty( $data['tag_name'] ) ) {
-			return null;
-		}
-
 		$package = self::release_package_url( $data );
-		if ( ! $package ) {
-			return null;
-		}
-		$release = array(
+		return array(
 			'version'      => ltrim( (string) $data['tag_name'], 'vV' ),
 			'url'          => isset( $data['html_url'] ) ? esc_url_raw( $data['html_url'] ) : self::REPOSITORY_URL . '/releases',
 			'package'      => $package,
 			'body'         => isset( $data['body'] ) ? (string) $data['body'] : '',
 			'published_at' => isset( $data['published_at'] ) ? (string) $data['published_at'] : '',
 		);
-		set_site_transient( self::CACHE_KEY, $release, self::CACHE_TTL );
+	}
+
+	private static function filter_release( $release ) {
+		$release = apply_filters( 'wpcom_ai_bridge_update_info', $release );
+		if ( ! is_array( $release ) || empty( $release['version'] ) ) {
+			return null;
+		}
+		$package = (string) apply_filters( 'wpcom_ai_bridge_update_package_url', isset( $release['package'] ) ? $release['package'] : '' );
+		if ( ! $package || ! self::is_allowed_package( $package ) ) {
+			return null;
+		}
+		$release['package'] = $package;
+		if ( empty( $release['url'] ) ) {
+			$release['url'] = self::REPOSITORY_URL . '/releases';
+		}
 		return $release;
 	}
 
@@ -164,15 +185,25 @@ class WPCOM_AI_Updater {
 			if ( empty( $asset['name'] ) || 'wpcom-ai-bridge.zip' !== $asset['name'] || empty( $asset['browser_download_url'] ) ) {
 				continue;
 			}
-			$url = esc_url_raw( $asset['browser_download_url'] );
-			return self::is_release_package( $url ) ? $url : null;
+			return esc_url_raw( $asset['browser_download_url'] );
 		}
-		return null;
+		return '';
 	}
 
-	private static function is_release_package( $url ) {
+	private static function is_allowed_package( $url ) {
+		$allowed = 'https' === wp_parse_url( (string) $url, PHP_URL_SCHEME ) && self::is_github_package( $url );
+		/**
+		 * 放行自定义更新包下载地址。仅返回可信地址的 true/false。
+		 *
+		 * @param bool   $allowed 默认是否允许（官方 GitHub Release 地址为 true）。
+		 * @param string $url     更新包地址。
+		 */
+		return (bool) apply_filters( 'wpcom_ai_bridge_allow_update_package', $allowed, (string) $url );
+	}
+
+	private static function is_github_package( $url ) {
 		$parts = wp_parse_url( (string) $url );
-		if ( ! is_array( $parts ) || 'https' !== ( isset( $parts['scheme'] ) ? $parts['scheme'] : '' ) || 'github.com' !== ( isset( $parts['host'] ) ? $parts['host'] : '' ) ) {
+		if ( ! is_array( $parts ) || 'github.com' !== ( isset( $parts['host'] ) ? $parts['host'] : '' ) ) {
 			return false;
 		}
 		$path = isset( $parts['path'] ) ? $parts['path'] : '';
